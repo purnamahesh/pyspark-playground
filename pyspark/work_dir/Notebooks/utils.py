@@ -60,3 +60,14 @@ def write_postgres_table(df, table_name: str, mode: str = 'overwrite', options: 
     .options(**options) \
     .mode(mode) \
     .save()
+
+def read_postgres_table(spark, table_name: str, options: dict = {}):
+    return spark.read \
+    .format('jdbc') \
+    .option("url", "jdbc:postgresql://instacart:5432/instacart") \
+    .option("dbtable", table_name) \
+    .option("user", "admin") \
+    .option("password", "admin") \
+    .option("driver", "org.postgresql.Driver") \
+    .options(**options) \
+    .load()
