@@ -10,7 +10,7 @@ def getThroughputRate(metrics: dict):
     print(f"\n\nRead: {read_rps:,.2f} records/sec")
     print(f"Write: {write_rps:,.2f} records/sec\n\n")
 
-def createSparkSession(appName: str):
+def createSparkSession(appName: str, configs: dict | None = None):
     jars_path = '/home/ubuntu/work_dir/jars/'
     jars = (
         'postgresql-42.7.13.jar',
@@ -34,9 +34,22 @@ def createSparkSession(appName: str):
         .config("spark.hadoop.fs.s3a.path.style.access", "true") \
         .config("spark.hadoop.fs.s3a.access.key", "admin") \
         .config("spark.hadoop.fs.s3a.secret.key", "admin") \
+        # disable analytics accelerator to reduce pre-fetching; optional if more resources are available for rustFS container
+        .config("spark.hadoop.fs.s3a.input.stream.type", "classic") \
+        .config("spark.hadoop.fs.s3a.prefetch.enabled", "false") \
+        .config("spark.hadoop.fs.s3a.retry.http.5xx.errors", "true") \
+        .config("spark.hadoop.fs.s3a.experimental.input.fadvise", "sequential") \
+        .config("spark.hadoop.fs.s3a.readahead.range", "8m") \
+        .config("spark.hadoop.fs.s3a.connection.maximum", "16") \
+        .config("spark.hadoop.fs.s3a.attempts.maximum", "20") \
+        .config("spark.hadoop.fs.s3a.retry.interval", "1000ms") \
+        .config("spark.sql.files.maxPartitionBytes", "64m") \
+        .config("spark.task.maxFailures", "8") \
         .appName(appName)
-        .getOrCreate()
     )
+    for key, value in (configs or {}).items():
+        spark = spark.config(key, value)
+    spark = spark.getOrCreate()
     stagemetrics = StageMetrics(spark)
 
     return spark, stagemetrics

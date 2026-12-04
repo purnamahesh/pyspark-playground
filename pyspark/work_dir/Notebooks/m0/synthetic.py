@@ -30,17 +30,22 @@ from m0.rand import normal4, unit, weighted
 MONEY = DecimalType(14, 2)
 
 
-def _cut(frame, label: str = ""):
-    """Materialize and drop the lineage.
+# Mounted into the Jupyter container and every worker. /tmp is not shared,
+# so a checkpoint written there is invisible to the driver.
+CHECKPOINT_DIR = "file:///home/ubuntu/work_dir/checkpoints"
 
-    The generator is a long chain of joins. Leaving it as one plan makes
-    Catalyst spend minutes on the fixture and much longer on the real tables.
-    """
+
+def _cut(frame, label: str = ""):
+    """Materialize and drop the lineage onto the shared work directory."""
     import os
 
+    context = frame.sparkSession.sparkContext
+    current = context.getCheckpointDir()
+    if current is None or not str(current).startswith(CHECKPOINT_DIR):
+        context.setCheckpointDir(CHECKPOINT_DIR)
     if os.environ.get("M0_DEBUG"):
         print(f"m0: {label}", flush=True)
-    out = frame.localCheckpoint(eager=True)
+    out = frame.checkpoint(eager=True)
     if os.environ.get("M0_DEBUG"):
         print(f"m0: {label} rows={out.count()}", flush=True)
     return out
