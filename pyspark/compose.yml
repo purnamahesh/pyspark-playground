@@ -75,7 +75,6 @@ services:
     build:
       context: .
       target: base
-    hostname: spark-worker
     command:
       - /opt/spark/bin/spark-class
       - org.apache.spark.deploy.worker.Worker
@@ -84,9 +83,9 @@ services:
       - ./work_dir:/home/ubuntu/work_dir
       - ./spark-events:/tmp/spark-events
     environment:
-      - SPARK_WORKER_CORES=2
+      - SPARK_WORKER_CORES=8
       - SPARK_WORKER_DIR=/tmp/spark-work
-      - SPARK_WORKER_MEMORY=2g
+      - SPARK_WORKER_MEMORY=12g
     networks:
       - spark-network
     depends_on:
@@ -94,8 +93,8 @@ services:
     deploy:
       resources:
         limits:
-          cpus: 2
-          memory: 2.5G
+          cpus: 8
+          memory: 12G
 
   spark-history-server:
     build:
@@ -146,7 +145,7 @@ services:
       resources:
         limits:
           cpus: 2
-          memory: 1G
+          memory: 2G
 
 networks:
   spark-network:
