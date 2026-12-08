@@ -1,5 +1,6 @@
 from pyspark.sql import SparkSession
 from sparkmeasure import StageMetrics
+from urllib.parse import urlparse
 
 def getThroughputRate(metrics: dict):
     elapsed_seconds = metrics['elapsedTime'] / 1000.0
@@ -62,6 +63,35 @@ def read_csv_from_s3(spark, source_path: str, corrupt_record_name: str = 'bad_re
         .csv(source_path, header=header, schema=schema)
     )
 
+def write_parquet_to_s3(df, dest_path: str, options: dict = {}):
+    return (
+        df.write
+            .options(**options)
+            .parquet(dest_path)
+    )
+
+def get_file_stats(s3_client, path):
+    parsed = urlparse(path)
+
+    bucket = parsed.netloc
+    prefix = parsed.path.lstrip("/").rstrip("/") + "/"
+
+    file_count = 0
+    byte_count = 0
+
+    paginator = s3_client.get_paginator("list_objects_v2")
+
+    for page in paginator.paginate(
+        Bucket=bucket,
+        Prefix=prefix
+    ):
+        for obj in page.get("Contents", []):
+            if obj["Key"].endswith(".parquet"):
+                file_count += 1
+                byte_count += obj["Size"]
+
+    return file_count, byte_count
+    
 def write_postgres_table(df, table_name: str, mode: str = 'overwrite', options: dict = {}):
     df.write \
     .format('jdbc') \
@@ -74,13 +104,19 @@ def write_postgres_table(df, table_name: str, mode: str = 'overwrite', options: 
     .mode(mode) \
     .save()
 
-def read_postgres_table(spark, table_name: str, options: dict = {}):
-    return spark.read \
-    .format('jdbc') \
-    .option("url", "jdbc:postgresql://instacart:5432/instacart") \
-    .option("dbtable", table_name) \
-    .option("user", "admin") \
-    .option("password", "admin") \
-    .option("driver", "org.postgresql.Driver") \
-    .options(**options) \
-    .load()
+def read_postgres_table(spark, table_name: str, options: dict = {}, predicates: list = []):
+    reader = spark.read.options(**options)
+    # Predicates take precedence over paritionColumn
+    if predicates:
+        return reader.jdbc(
+            url="jdbc:postgresql://instacart:5432/instacart",
+            table=table_name,
+            predicates=predicates,
+            properties={"user": "admin", "password": "admin", "driver": "org.postgresql.Driver"}
+        )
+    else:
+        return reader.jdbc(
+            url="jdbc:postgresql://instacart:5432/instacart",
+            table=table_name,
+            properties={"user": "admin", "password": "admin", "driver": "org.postgresql.Driver"}
+        )
