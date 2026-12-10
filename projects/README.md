@@ -1,5 +1,7 @@
 # Spark Lakehouse Lab (Instacart + Delta Lake)
 
+[How to use](#how-to-use-the-projects) · [Glossary](#glossary) · [Sequence](#master-sequence) · [Bring-up](#bring-up-checks) · [Dataset](#dataset) · [Helpers](#helpers) · [Measurement](#measurement)
+
 Five projects, one dataset, one mini platform:
 
 - **Dataset:** Instacart (about 3.4M orders, 33.8M lines), plus synthetic users, stores, prices, payments and lifecycle.
@@ -12,12 +14,14 @@ Each project says what to do, in what order, which options to try, and how to kn
 
 | # | Project | You learn |
 |---|---|---|
-| 1 | Lakehouse medallion ETL | profiling, enrichment, JDBC extraction, incremental loads, Delta, MERGE, SCD2, versions, maintenance |
-| 2 | Joins, shuffles and skew | join strategies, AQE, skew, pair explosion, file layout |
-| 3 | Catalyst and query planning | plans, data skipping, pushdown, statistics, Z-order |
-| 4 | Executors, memory and I/O | topology, memory, Python UDFs, S3A, JDBC concurrency, writer rules |
-| 5 | Streaming and CDC | triggers, watermarks, state, change-log CDC, change data feed |
-| ref | Configuration map (`06`) | settings by category |
+| 1 | [Lakehouse medallion ETL](01-lakehouse-medallion-etl.md) | profiling, enrichment, JDBC extraction, incremental loads, Delta, MERGE, SCD2, versions, maintenance |
+| 2 | [Joins, shuffles and skew](02-joins-shuffle-skew.md) | join strategies, AQE, skew, pair explosion, file layout |
+| 3 | [Catalyst and query planning](03-catalyst-and-query-planning.md) | plans, data skipping, pushdown, statistics, Z-order |
+| 4 | [Executors, memory and I/O](04-executors-memory-io-performance.md) | topology, memory, Python UDFs, S3A, JDBC concurrency, writer rules |
+| 5 | [Streaming and CDC](05-streaming-cdc-lakehouse.md) | triggers, watermarks, state, change-log CDC, change data feed |
+| 6 | [Configuration map](06-spark-configuration-map.md) | settings by category |
+
+Helper code that the projects assume already exists is listed in [helpers.md](../helpers.md).
 
 Bring the stack up with the root `README.md` before Project 1.
 

@@ -6,6 +6,7 @@ __pycache__
 .ipynb_checkpoints
 .rustfs.sys
 spark-events
+checkpoints
 pgdata/
 rustfs-data
 rustfs-logs
