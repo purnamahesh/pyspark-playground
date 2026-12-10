@@ -63,6 +63,16 @@ def read_csv_from_s3(spark, source_path: str, corrupt_record_name: str = 'bad_re
         .csv(source_path, header=header, schema=schema)
     )
 
+def read_parquet_from_s3(spark, source_path: str, options: dict = {}, schema = None, header=True):
+    return (
+        spark.read
+        .options(**options)
+        .parquet(source_path, header=header, schema=schema) if schema else 
+        spark.read
+        .options(**options)
+        .parquet(source_path, header=header, inferSchema=True)
+    )
+
 def write_parquet_to_s3(df, dest_path: str, options: dict = {}):
     return (
         df.write
@@ -93,9 +103,10 @@ def get_file_stats(s3_client, path):
     return file_count, byte_count
     
 def write_postgres_table(df, table_name: str, mode: str = 'overwrite', options: dict = {}):
+    instacart_jdbc_url = "jdbc:postgresql://instacart:5433/instacart"
     df.write \
     .format('jdbc') \
-    .option("url", "jdbc:postgresql://instacart:5432/instacart") \
+    .option("url", instacart_jdbc_url) \
     .option("dbtable", table_name) \
     .option("user", "admin") \
     .option("password", "admin") \
@@ -105,18 +116,20 @@ def write_postgres_table(df, table_name: str, mode: str = 'overwrite', options: 
     .save()
 
 def read_postgres_table(spark, table_name: str, options: dict = {}, predicates: list = []):
+    instacart_jdbc_url = "jdbc:postgresql://instacart:5433/instacart"
+    instacart_jdbc_common_properties = {"user": "admin", "password": "admin", "driver": "org.postgresql.Driver"}
     reader = spark.read.options(**options)
     # Predicates take precedence over paritionColumn
     if predicates:
         return reader.jdbc(
-            url="jdbc:postgresql://instacart:5432/instacart",
+            url=instacart_jdbc_url,
             table=table_name,
             predicates=predicates,
-            properties={"user": "admin", "password": "admin", "driver": "org.postgresql.Driver"}
+            properties=instacart_jdbc_common_properties
         )
     else:
         return reader.jdbc(
-            url="jdbc:postgresql://instacart:5432/instacart",
+            url=instacart_jdbc_url,
             table=table_name,
-            properties={"user": "admin", "password": "admin", "driver": "org.postgresql.Driver"}
+            properties=instacart_jdbc_common_properties
         )

@@ -1,5 +1,9 @@
 # Project 2: Joins, Shuffles and Skew (Instacart, Delta Lake)
 
+[Index](README.md) · [1](01-lakehouse-medallion-etl.md) · [3](03-catalyst-and-query-planning.md) · [4](04-executors-memory-io-performance.md) · [5](05-streaming-cdc-lakehouse.md) · [6](06-spark-configuration-map.md) · [Helpers](../helpers.md)
+
+[M0](#m0-test-bed-and-baselines) · [M1](#m1-reading-join-plans) · [M2](#m2-join-strategies) · [M3](#m3-diagnosing-skew) · [M4](#m4-fixing-skew) · [M5](#m5-the-pair-explosion-products-bought-together) · [M6](#m6-partitions-and-output-files) · [M7](#m7-memory-pressure-and-spill) · [M8](#m8-synthesis-the-decision-tree)
+
 ## Goal
 
 Understand how Spark executes joins and aggregations over your Delta tables: choose join strategies deliberately, diagnose skew from evidence, fix it, tame the most expensive query (product pairs), and control how many files your jobs write.

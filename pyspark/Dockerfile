@@ -36,4 +36,4 @@ WORKDIR /home/ubuntu/work_dir
 
 # ---------- Stage 3: jupyter ----------
 FROM base AS jupyter
-RUN pip install jupyterlab boto3 fg-data-profiling ipywidgets sparkmeasure
+RUN pip install jupyterlab==4.6.5 boto3==1.43.125 fg-data-profiling==4.20.0 ipywidgets==8.1.9 sparkmeasure==0.28.0 psycopg==3.3.10

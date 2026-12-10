@@ -1,5 +1,9 @@
 # Project 5: Streaming and CDC into Delta Lake (Instacart)
 
+[Index](README.md) · [1](01-lakehouse-medallion-etl.md) · [2](02-joins-shuffle-skew.md) · [3](03-catalyst-and-query-planning.md) · [4](04-executors-memory-io-performance.md) · [6](06-spark-configuration-map.md) · [Helpers](../helpers.md)
+
+[M0](#m0-sources-speeds-and-service-levels) · [M1](#m1-clickstream-into-bronze) · [M2](#m2-windows-and-watermarks) · [M3](#m3-sessions) · [M4](#m4-cdc-apply-into-silver) · [M5](#m5-delta-change-data-feed-the-delta-native-alternative) · [M6](#m6-failure-drills-and-recovery) · [M7](#m7-latency-and-service-levels) · [M8](#m8-the-operating-guide)
+
 ## Goal
 
 Build a near-real-time pipeline: clickstream files landing in RustFS and row changes captured from Postgres flow through Structured Streaming into Delta bronze, silver and gold, with windows, sessions, change-data-capture (CDC) apply, failure recovery and measured freshness.

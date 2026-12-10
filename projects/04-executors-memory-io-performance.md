@@ -1,268 +1,264 @@
-# Project 5: Streaming and CDC into Delta Lake (Instacart)
+# Project 4: Executors, Memory and I/O Performance (Instacart, Delta Lake)
+
+[Index](README.md) · [1](01-lakehouse-medallion-etl.md) · [2](02-joins-shuffle-skew.md) · [3](03-catalyst-and-query-planning.md) · [5](05-streaming-cdc-lakehouse.md) · [6](06-spark-configuration-map.md) · [Helpers](../helpers.md)
+
+[M0](#m0-workloads-and-baselines) · [M1](#m1-executor-layout-and-strong-scaling) · [M2](#m2-memory-and-spill) · [M3](#m3-the-python-udf-ladder) · [M4](#m4-object-storage-s3a-and-file-size) · [M5](#m5-jdbc-concurrency-protecting-postgres) · [M6](#m6-failures-and-recovery) · [M7](#m7-delta-writer-rules-what-may-run-at-the-same-time) · [M8](#m8-capacity-model)
+
+> **Before you start:** read `00-start-here.md` once. Use `07-learning-companion.md` (P4 section) for prerequisites, the minimal path, time-boxes, prediction prompts, concept checks, rubric and teach-back. Use `08-debugging-playbook.md` when stuck and `09-reference-answers.md` for magnitude calibration.
 
 ## Goal
 
-Build a near-real-time pipeline: clickstream files landing in RustFS and row changes captured from Postgres flow through Structured Streaming into Delta bronze, silver and gold, with windows, sessions, change-data-capture (CDC) apply, failure recovery and measured freshness.
+Build a capacity model for your platform by testing, in a deliberate order: executor layout, memory behavior, Python performance, object-store (S3A) behavior against RustFS, JDBC concurrency against Postgres, failure recovery, and the rules for writing Delta tables safely.
 
-**This is the only project that uses CDC and database triggers.** Earlier projects used watermarks and key comparisons instead.
-
-**Simplified scope:** seven core milestones (M0 to M6) plus an optional Depth block and a short operating-guide step.
+**Simplified scope:** eight core milestones (M0 to M7) plus an optional Depth block. No CDC in this project.
 
 ## Work plan
 
 | Phase | Milestone | Core? | Produces |
 |---|---|---|---|
-| A | M0 Sources, speeds and service levels | Core | producers, change log, targets |
-| B | M1 Clickstream into bronze | Core | working stream, checkpoint understanding |
-| C | M2 Windows and watermarks | Core | windowed metrics |
-| D | M3 Sessions | Core | session table |
-| E | M4 CDC apply into silver | Core | idempotent change-apply job |
-| F | M5 Delta change data feed | Core | change-feed propagation to gold |
-| G | M6 Failure drills and recovery | Core | recovery runbook |
-| H | M7 Latency and service levels | Core | freshness report |
-| I | Depth: maintenance, dedup and joins, state tuning | Optional | extra notes |
-| J | M8 Operating guide | Core | one document |
+| A | M0 Workloads and baselines | Core | four reference workloads |
+| B | M1 Executor layout and scaling | Core | scaling curves, bottleneck diagnosis |
+| C | M2 Memory and spill | Core | memory guidance |
+| D | M3 Python UDF ladder | Core | UDF decision table |
+| E | M4 Object storage and file size | Core | S3A and file-size guidance |
+| F | M5 JDBC concurrency | Core | Postgres connection policy |
+| G | M6 Failures and recovery | Core | failure runbook |
+| H | M7 Delta writer rules | Core | safe job combinations |
+| I | Depth: serialization, scheduling, shuffle files, speculation | Optional | extra notes |
+| J | M8 Capacity model | Core | final model |
 
 ## Terms used in this project
 
 | Term | Meaning |
 |---|---|
-| **Micro-batch** | Structured Streaming processes new data in small batches |
-| **Trigger** | how often a micro-batch starts (fixed interval, or "available now" = process what exists then stop) |
-| **Checkpoint** | files that record how far the stream has read and committed, so it can resume exactly |
-| **Event time vs processing time** | when the event happened vs when Spark saw it |
-| **Watermark (streaming)** | how long Spark waits for late events before closing windows and dropping later data |
-| **State** | data Spark keeps between batches (open windows, sessions, dedup keys) |
-| **Exactly-once** | each input is reflected in the output once, even across restarts |
-| **Idempotent sink** | writing the same batch twice has the same effect as once |
-| **CDC** | capturing row changes (insert, update, delete) as events |
-| **Change log** | a table in Postgres where triggers record each change |
-| **Sequence number** | a strictly increasing number on each change so order is unambiguous |
-| **Change data feed (CDF)** | Delta's built-in record of row-level changes between table versions |
+| **Executor** | a JVM process on a worker that runs tasks and holds cached data |
+| **Core / task slot** | one task runs per core at a time |
+| **Strong scaling** | same job, more cores: how much faster does it get? |
+| **Speedup / efficiency** | speedup = time on 1 core / time on n cores; efficiency = speedup / n |
+| **Bottleneck** | the resource that limits throughput: CPU, memory, storage, source database, or network |
+| **Execution vs storage memory** | execution = shuffles, joins, sorts; storage = cached data. They share one pool |
+| **Spill** | writing intermediate data to disk because memory ran out |
+| **GC** | JVM garbage collection; high GC time means too many objects or too little heap |
+| **OCC** | optimistic concurrency control: writers don't lock; conflicts are detected at commit |
 
 ---
 
-## M0. Sources, speeds and service levels
+## M0. Workloads and baselines
 
-**Objective:** controllable inputs and clear targets to measure against.
-
-**Do, in order:**
-1. **Clickstream producer.** Generate JSON sessions around real baskets (cart adds in the real add-to-cart order, searches, views, non-converting sessions). Control event rate and file size. Include planned defects: duplicates and replays, malformed lines, schema drift partway, out-of-order events, about 2% very late events. Write each file to a temporary name and rename it, so readers never see a partial file.
-2. **Create the change log in Postgres (CDC starts here).** A change log is a table that records every change to a source table. Install **triggers** on the orders (and a few other) tables that insert one row per change into the log. Each log row holds: a sequence number (strictly increasing), table name, operation (I, U or D), the primary key, the row's values before and after, and the time of change. Install triggers **after** any bulk loading so you don't flood the log.
-3. **Run the change simulator** against Postgres at an adjustable speed (for example one simulated hour per real second). Check the log is ordered and complete: every update to an order produces exactly one log row.
-4. **Choose three speeds:** low (below capacity), medium (near it), high (above it).
-5. **Define service levels before building:** *freshness* (a change visible in gold within N minutes), *completeness* (no loss), *duplicates* (none in silver), *late-data tolerance* (how late an event may be and still count).
-6. **Prepare batch reference truth:** a batch computation of the same period for windows, sessions and current state, to compare against.
-
-**Example change-log rows (illustrative):**
-
-| seq | table | op | key | after (summary) | changed_at |
-|---|---|---|---|---|---|
-| 1001 | orders | I | 7788 | status=placed | 10:00:01 |
-| 1002 | orders | U | 7788 | status=accepted | 10:02:30 |
-| 1003 | orders | U | 7788 | status=delivered | 10:41:12 |
-| 1004 | orders | D | 5521 | (erasure) | 10:42:00 |
-
-**Done when:** producers run at three speeds, the change log is verified, and service levels are written down.
-
-**Read more:** PostgreSQL CREATE TRIGGER https://www.postgresql.org/docs/current/sql-createtrigger.html | Spark Structured Streaming guide https://spark.apache.org/docs/latest/structured-streaming-programming-guide.html
-
----
-
-## M1. Clickstream into bronze
-
-**Objective:** ingest files exactly once and understand the checkpoint.
+**Objective:** four fixed workloads that stress different resources, each with a stable baseline.
 
 **Do, in order:**
-1. Read the landing bucket as a **file stream** with an explicit schema (decide how to treat corrupt lines and the drifted field) and cap the number of files per batch.
-2. Write to a Delta bronze table with the **checkpoint stored in RustFS**. A Delta sink supports append (and complete) output modes.
-3. **Inspect the checkpoint folder:** offsets (what was planned), commits (what finished), sources, metadata. Write down what each represents.
-4. **Compare triggers:** fixed interval vs available-now (process everything then stop).
-5. **Prove exactly-once:** stop and restart the query several times (also in the middle of a batch), then compare the bronze count with a batch read of the same objects.
-6. Watch progress metrics: input rate, processing rate, batch id, duration breakdown.
-7. **Listing cost:** a file stream lists the input folder on every batch. Listing returns about 1,000 keys per request, one page after another, so 10k, 100k and 1M objects need roughly 10, 100 and 1,000 requests. Measure how batch time grows as the prefix grows; try the source's cleanup options (archive or delete processed files).
+1. **Define the workloads** (M tier; L when you want pressure):
 
-**Options to explore:**
-
-| Variable | Values | Watch |
+| Id | Workload | Mainly stresses |
 |---|---|---|
-| Trigger | 2 s, 10 s, 60 s, available-now | latency, files per commit |
-| Files per batch | 1, 2, 10, unlimited | batch size, backlog |
-| Cleanup of processed files | off, archive, delete | listing time |
+| W1 | scan-heavy: read lines, filter, count by product | storage throughput, request count |
+| W2 | shuffle-heavy: aggregate lines by user and product, join to orders | network, disk, shuffle |
+| W3 | CPU-heavy: a per-line score computed with a Python function | CPU, Python overhead |
+| W4 | memory-heavy: cache lines, then run wide aggregations | memory, GC, spill |
 
-**Traps:** unbounded listing slows every batch; deleting files you may want to replay.
+2. **Instrument every run** with the four views plus host CPU, memory and disk use.
+3. **Record baselines** with the default layout, twice each.
+4. **Classify** each workload by its apparent bottleneck (to be tested).
 
-**Done when:** restarts never lose or duplicate; batch metrics are understood; counts match batch reads.
+**Done when:** each workload has a stable baseline (variation under 10%) and a first guess at its bottleneck.
 
-**Read more:** Delta streaming https://docs.delta.io/latest/delta-streaming.html | Structured Streaming guide https://spark.apache.org/docs/latest/structured-streaming-programming-guide.html
+**Read more:** Spark web UI guide https://spark.apache.org/docs/latest/web-ui.html | Monitoring https://spark.apache.org/docs/latest/monitoring.html
 
 ---
 
-## M2. Windows and watermarks
+## M1. Executor layout and strong scaling
 
-**Objective:** correct windowed metrics with explicit late-data behavior.
+**Objective:** find the best layout and the point where more cores stop helping.
 
-**Concepts:** a **window** groups events by event time (for example each minute). The **watermark** is "the latest event time seen minus the allowed lateness". A window is finalized when the watermark passes its end; events older than the watermark are dropped.
+**Why it matters:** 8 cores can be arranged as 4 executors with 2 cores, or 8 executors with 1 core, and memory per task changes accordingly. More cores only help while CPU is the limit; after that something else (storage, the source database, the driver) is.
 
-**Worked example (illustrative), watermark = 10 minutes:**
+**Do, in order:**
+1. **Try layouts** (new session each time; verify in the Executors tab): 4 x (2 cores, 1 GB); 8 x (1 core, 1 GB); 4 x (2 cores, 2 GB).
+2. Run W1 to W4 on each; record time, spill and GC.
+3. **Strong scaling:** for each workload, run with 1, 2, 4 and 8 total cores. Compute speedup and efficiency.
+4. **Diagnose the flat part:** compare executor CPU, RustFS throughput and Postgres load to decide whether the job is **CPU-bound, storage-bound, source-bound or shuffle-bound**.
 
-| Event time | Latest event time seen | Watermark | Result |
+**Worked example (illustrative):**
+
+| Cores | Time | Speedup | Efficiency |
 |---|---|---|---|
-| 10:05 | 10:30 | 10:20 | **dropped** (older than watermark) |
-| 10:22 | 10:30 | 10:20 | kept (within lateness) |
-| 10:30 | 10:30 | 10:20 | kept |
+| 1 | 400 s | 1.0 | 100% |
+| 2 | 205 s | 1.95 | 98% |
+| 4 | 108 s | 3.7 | 93% |
+| 8 | 98 s | 4.1 | 51% (RustFS throughput is saturated: storage-bound) |
 
-**Do, in order:**
-1. Compute **one-minute tumbling** counts by event type with a ten-minute watermark; write to a Delta table (append mode emits a window only once the watermark has passed it).
-2. Find which output modes your sink supports and which are disallowed for this query. When you need upserts, route through a per-batch MERGE (see M4).
-3. **Sweep the watermark** (1 minute, 10 minutes, 1 hour); record how long a window takes to appear, how many late rows are dropped, and state size.
-4. Reconcile the dropped rows with the producer's known late events.
-5. Compare the stream result with the batch truth.
+**Traps:** one-core executors duplicate JVM overhead and broadcast data; two-core executors share memory between tasks; a flat curve may be storage, not Spark.
 
-**Done when:** the stream matches batch except for rows beyond the watermark, and you can explain the difference exactly.
+**Done when:** a scaling curve exists for each workload and each has a named bottleneck.
 
-**Read more:** Structured Streaming guide (windows and watermarks) https://spark.apache.org/docs/latest/structured-streaming-programming-guide.html
+**Read more:** Spark standalone https://spark.apache.org/docs/latest/spark-standalone.html | Amdahl's law (why curves flatten) https://en.wikipedia.org/wiki/Amdahl%27s_law
 
 ---
 
-## M3. Sessions
+## M2. Memory and spill
 
-**Objective:** sessions per user with controlled state.
+**Objective:** recognize memory trouble in the UI and know what to change.
 
-**Concepts:** a **session** is a run of events by one user where no gap exceeds a limit (for example 30 minutes). Spark has a built-in session window for this.
+**Concepts:** each executor's heap is split: a small reserved part, and a unified pool (default 60%) shared by execution (shuffles, joins, sorts) and storage (cache). If a task needs more execution memory than it has, it **spills** to disk (slow but safe). If even that fails, you get an out-of-memory error.
 
-**Example (illustrative), gap = 30 minutes:**
+**Do, in order:**
+1. Read the Executors tab: storage memory, execution memory, GC time per task.
+2. Run W4; record cached fraction, spill, GC share.
+3. **Sweep one setting at a time:**
 
-| User | Event times | Sessions |
+| Setting | Values | Watch |
 |---|---|---|
-| 42 | 10:00, 10:10, 10:25, 11:30, 11:40 | session 1: 10:00 to 10:25; session 2: 11:30 to 11:40 |
+| Memory fraction | 0.4, 0.6, 0.8 | spill, GC |
+| Storage fraction | 0.2, 0.5, 0.8 | cached fraction, eviction |
+| Executor memory | 512m, 1g, 2g | spill, failures |
 
-**Do, in order:**
-1. Compute 30-minute-gap sessions per user into a gold Delta table: events, cart adds, conversions, revenue, start, end.
-2. **Verify against a batch computation** over the same closed period.
-3. Watch state size and memory per batch. The injected bulk buyer concentrates state in one partition; find it in the metrics.
-4. Try gaps of 10, 30 and 60 minutes; see how session counts change.
+4. **Cause an out-of-memory failure on purpose** (small executors, big partitions) and read the error and the UI to learn its signature.
+5. Note that the memory-overhead setting is **not enforced** in standalone mode; the container limit (Docker) can still kill an executor (exit code 137).
 
-**Done when:** streamed sessions equal batch sessions on closed periods; you understand how state grows.
+**Done when:** from task metrics you can say whether memory, GC or spill is the issue and what to change.
 
-**Read more:** Structured Streaming guide (session windows) https://spark.apache.org/docs/latest/structured-streaming-programming-guide.html
+**Read more:** Tuning guide (memory management, GC) https://spark.apache.org/docs/latest/tuning.html
 
 ---
 
-## M4. CDC apply into silver
+## M3. The Python UDF ladder
 
-**Objective:** keep silver current-state tables correct under repeated, out-of-order and deleted changes.
+**Objective:** choose the right level of Python integration for a task.
 
-**Why it matters:** the change log tells you *what changed*; applying it correctly means updates must land in order, a replayed batch must not double-apply, and deletes must be honored.
-
-**Out-of-order example (illustrative):** order 7788 changes: seq 1002 (accepted), seq 1003 (delivered). If a batch arrives with 1003 first, then 1002, a naive apply ends with "accepted". The rule: ignore any change whose sequence is **lower than the sequence already applied** for that key.
+**Why it matters:** a Python function called once per row crosses the JVM-to-Python boundary for every row, which is slow. Batched approaches move many rows at once.
 
 **Do, in order:**
-1. **Poll the change log in micro-batches,** using the last applied sequence as your position.
-2. In each batch: **collapse to the latest change per key** (highest sequence); separate inserts, updates and deletes.
-3. **MERGE into silver** with the match key, a sequence comparison (don't overwrite newer with older), and delete handling.
-4. **Make each batch idempotent.** If a batch is replayed after a failure, the result must be unchanged. Two Delta-native tools: record the last applied sequence **in the same transaction** as the merge; and use Delta's idempotent-write options for per-batch writes (an application id plus the batch id as a transaction version, so Delta ignores a repeated batch).
-5. **Test disorder:** shuffle changes within a batch; replay an old batch; drop one batch and detect the gap.
-6. **Test deletes:** erasure requests (hard delete plus anonymize) and their cascade.
-7. Compare two designs: **apply with MERGE** vs **append-only changes plus a latest-per-key view** (cost, audit, storage).
+1. **Choose one per-row computation:** a math-heavy reorder-propensity score from recency and frequency features.
+2. Implement it four ways and benchmark each on the M tier with a no-op write:
 
-**Options to explore:**
-
-| Variable | Values | Watch |
+| Rung | Implementation | Expectation to test |
 |---|---|---|
-| Apply design | MERGE vs append-only log + view | write cost, read cost, audit |
-| Batch size | small / large | commit rate |
-| Update mechanism | rewrite files vs deletion vectors | write and read time |
+| 1 | built-in functions only | fastest |
+| 2 | plain row-at-a-time Python UDF | slowest |
+| 3 | Arrow-optimized Python UDF (Spark 4.2 enables Arrow-optimized UDFs by default; confirm in your Environment tab) | better than rung 2 |
+| 4 | pandas UDF (vectorized) | best Python option for math |
 
-**Traps:** applying changes without a sequence check; a MERGE that isn't atomic with its position update; changes for rows not yet seen; running the CDC job and a maintenance job as two separate applications on the same table (single-writer rule).
+3. Check that all rungs give the same results within tolerance.
+4. **Hot-key trap:** run a grouped pandas computation per user. The injected bulk buyer (about 5% of orders) overloads one Python worker. Watch memory and task time, then fix it with a window function or two-phase processing.
 
-**Done when:** replaying, reordering and dropping batches never corrupts silver, and the final state equals the batch rebuild.
+**Done when:** for any new transformation you can say which rung to start from and why.
 
-**Read more:** Delta MERGE https://docs.delta.io/latest/delta-update.html | Delta streaming (foreachBatch, idempotent writes) https://docs.delta.io/latest/delta-streaming.html | Idempotence https://en.wikipedia.org/wiki/Idempotence
+**Read more:** PySpark with Arrow and pandas https://spark.apache.org/docs/latest/api/python/user_guide/sql/arrow_pandas.html | Spark ANSI mode https://spark.apache.org/docs/latest/sql-ref-ansi-compliance.html
 
 ---
 
-## M5. Delta change data feed (the Delta-native alternative)
+## M4. Object storage (S3A) and file size
 
-**Objective:** propagate changes from silver to gold using Delta's own change record.
+**Objective:** know how storage settings and file layout affect throughput.
 
-**Concepts:** if a Delta table has the change data feed enabled, Delta records, for each commit, which rows were inserted, updated (before and after images) and deleted. You read it with a version or timestamp range. Each change row carries a change type (insert, update before, update after, delete), the commit version and commit time.
+**Concepts:** reading from RustFS means many HTTP requests. Each file costs at least one request, so thousands of tiny files are slow even when the data is small. S3A has settings for how many connections and threads it uses.
 
 **Do, in order:**
-1. Enable the change data feed on a silver table (it records changes only from that point on).
-2. Update and delete some rows; **read the change feed** for those versions and match each change to what you did.
-3. Build a small streaming or batch job that reads the feed and maintains a gold aggregate incrementally.
-4. Compare with M4: what does the feed give you that the change log doesn't (it works at the table level, needs no triggers), and what does it not (it only exists for Delta tables; retention is tied to table history).
-5. Check how the feed interacts with deletion vectors and VACUUM in your version (feed data can disappear after VACUUM).
+1. Baseline W1 and a write job; record request counts and throughput at RustFS for a full scan, a filtered scan and a write.
+2. **Sweep S3A settings** one at a time: connection pool size; thread pool size; upload buffering mode; read-ahead.
+3. **File-size study:** rewrite the same data at several target file sizes (use OPTIMIZE). Plot scan throughput against file size; find where more size stops helping.
+4. **Delta listing:** Delta reads its log by listing the `_delta_log` folder. Check how many log files you have and how checkpoints reduce replay (also read about the experimental fast-listing setting for S3A).
+5. Watch for retry storms and timeouts under load in the RustFS logs.
 
-**Traps:** reading versions that VACUUM has already cleaned; assuming the feed contains history from before you enabled it.
+**Done when:** you have recommended storage settings and a target file size, with evidence.
 
-**Done when:** gold matches a full recompute after a series of updates and deletes, using only the change feed.
-
-**Read more:** Delta change data feed https://docs.delta.io/latest/delta-change-data-feed.html | Delta streaming (reading from a Delta table; skipping change commits) https://docs.delta.io/latest/delta-streaming.html
+**Read more:** Hadoop S3A https://hadoop.apache.org/docs/stable/hadoop-aws/tools/hadoop-aws/index.html | S3A performance https://hadoop.apache.org/docs/stable/hadoop-aws/tools/hadoop-aws/performance.html | Delta storage configuration https://docs.delta.io/latest/delta-storage.html
 
 ---
 
-## M6. Failure drills and recovery
+## M5. JDBC concurrency (protecting Postgres)
 
-**Objective:** a recovery runbook.
+**Objective:** extract without hurting the source database.
 
-**Do, in order:** inject each failure, predict the outcome first, then record behavior, recovery steps and any data effect.
-
-| Failure | What to verify |
-|---|---|
-| Kill a worker | executor loss, retries, no data loss |
-| Stop the notebook kernel (the driver dies) | restart from checkpoint; exact resume; no duplicates |
-| Stop RustFS during a batch | error, retry; checkpoint and table state afterward |
-| Stop Postgres during change-log polling | resumes without gaps or duplicates |
-| Change the query (add a column, change the aggregation key) | which changes are allowed with the old checkpoint, which errors appear |
-
-**Done when:** each outcome matches your prediction, or the surprise is documented.
-
-**Read more:** Structured Streaming guide (recovery semantics) https://spark.apache.org/docs/latest/structured-streaming-programming-guide.html
-
----
-
-## M7. Latency and service levels
-
-**Objective:** measure freshness end to end.
+**Why it matters:** each JDBC partition is a database connection and a query. Too many can overload Postgres, and more partitions than cores doesn't make Spark faster, because only as many tasks run at once as there are cores.
 
 **Do, in order:**
-1. Mark a test change in Postgres and track it: appears in the change log, in the micro-batch, in silver, in gold. Record the time at each point.
-2. Break the total into stages: polling delay, waiting for the next batch, processing, commit, visibility to readers.
-3. Compare latency at low, medium and high rates.
-4. Write **checks** for each service level (freshness lag, row-count differences versus batch truth, duplicate counts) and confirm they fire when you deliberately break something.
-5. Decide alert thresholds.
+1. **Raise read parallelism step by step** (1, 2, 4, 8, 16, 32). At each step record Postgres active connections, CPU, query latency and Spark time.
+2. Find the point where Postgres hurts or Spark stops improving.
+3. Explain how executors and cores bound simultaneous connections, and which Postgres connection limit applies.
+4. Compare fetch size values for executor memory behavior (some drivers buffer the whole result unless configured).
+5. Write a **policy**: maximum parallelism, quiet windows for extraction, or a read replica.
 
-**Done when:** freshness is measured per stage and your checks alert correctly.
+**Done when:** you can state the maximum safe parallelism and why.
+
+**Read more:** Spark JDBC https://spark.apache.org/docs/latest/sql-data-sources-jdbc.html | PostgreSQL monitoring statistics https://www.postgresql.org/docs/current/monitoring-stats.html
+
+---
+
+## M6. Failures and recovery
+
+**Objective:** see how Spark and Delta recover and what they leave behind.
+
+**Concepts:** a Delta commit has two phases: first the data files are written, and only then the log entry that makes them part of the table. If a job dies in between, the table is unchanged (readers never see the new files) but the unreferenced files remain as **orphans** until VACUUM removes them.
+
+**Do, in order**, recording a timeline for each:
+1. **Executor loss:** kill a worker container during a long job. Record lost executor, task retries, stage retries, outcome.
+2. **Storage failure:** stop RustFS during a Delta write. Record the error and retries; then confirm the table still reads at its last good version; list leftover data files.
+3. **Source failure:** stop Postgres during an extract. Record the error, and confirm no half-published extract exists (no manifest).
+4. Bring services back; confirm workers re-register and the next run succeeds.
+
+**Done when:** each failure has a recorded timeline and a runbook entry.
+
+**Read more:** Delta concurrency control and ACID https://docs.delta.io/latest/concurrency-control.html | Spark standalone (worker recovery) https://spark.apache.org/docs/latest/spark-standalone.html
+
+---
+
+## M7. Delta writer rules (what may run at the same time)
+
+**Objective:** know which jobs can write the same table together, and design around the limits.
+
+**Concepts:**
+- **OCC (optimistic concurrency):** Delta writers don't take locks. Each reads the latest version, does its work, then tries to commit the next version. If another writer committed something that conflicts, the commit fails with an exception and you retry.
+- **Isolation level:** the default (write-serializable) allows more concurrency; the stricter serializable level detects more conflicts.
+- **The single-writer rule (Gate F):** on S3-style storage, Delta's default commit logic only guarantees correctness when all concurrent writes come from **one Spark driver**. Several separate applications writing the same table can lose data.
+
+**Do, in order:**
+1. **Inside one application** (two threads in the same session), run these and record the outcome:
+
+| Scenario | Expected | Record |
+|---|---|---|
+| two appends at the same time | both succeed | commit times |
+| two MERGEs touching overlapping rows | one fails with a conflict exception | the error text |
+| MERGE while OPTIMIZE runs | check which conflicts | outcome |
+
+2. Compare the default and stricter isolation levels on one scenario.
+3. Write **scheduling rules:** which jobs may run together, and a simple **writer lock** so only one application writes a table at a time.
+4. **Optional, scratch table only:** with a throwaway table, try two *separate* applications writing at once to see the failure mode. Never do this on a real table.
+
+**Done when:** you have a table of safe and unsafe job combinations and a scheduling rule.
+
+**Read more:** Delta concurrency control https://docs.delta.io/latest/concurrency-control.html | Delta storage configuration (S3 single vs multi-cluster) https://docs.delta.io/latest/delta-storage.html | Optimistic concurrency control https://en.wikipedia.org/wiki/Optimistic_concurrency_control
 
 ---
 
 ## Depth (optional)
 
-- **Maintenance while streaming:** run OPTIMIZE (stream-safe) and later VACUUM against a streaming sink. **Remember the single-writer rule:** run maintenance inside the same application as the stream (another thread or query in the same session), or while the stream is stopped, never as a second application. A stream that lags behind the VACUUM retention can lose the files it still needs.
-- **Dedup and joins:** deduplicate events by id within the watermark; join the stream to a static dimension table; try a stream-to-stream join (views to purchases within a time range) and see why both sides need watermarks.
-- **State tuning:** change shuffle partitions on an existing stateful checkpoint (it won't work, and the error explains why); compare the default state store with the RocksDB-backed one for large state; raise the producer rate until processing falls behind and use a files-per-batch cap.
+- **Serialization and the RDD API:** compare group-by-key, reduce-by-key and a DataFrame aggregation by shuffle bytes; switch the serializer and note why DataFrames barely change.
+- **Scheduling and dynamic allocation:** enable dynamic allocation with shuffle tracking; run two applications at once and see how standalone shares cores; try FIFO and FAIR pools.
+- **Shuffle internals:** inspect shuffle files on a worker during a job; relate shuffle write/read and spill metrics to files.
+- **Speculation:** make one task slow and see whether a speculative copy finishes first.
 
-**Read more:** Delta streaming https://docs.delta.io/latest/delta-streaming.html | Delta optimizations https://docs.delta.io/latest/optimizations-oss.html
+**Read more:** Job scheduling https://spark.apache.org/docs/latest/job-scheduling.html | Tuning guide https://spark.apache.org/docs/latest/tuning.html
 
 ---
 
-## M8. The operating guide
+## M8. Capacity model
 
-Write one document: the topology, rates and limits you measured, the maintenance schedule (and where it runs), recovery steps, service levels with their checks, and what you would monitor in production. Link each rule to an experiment id.
+Write a document answering: for each workload class (scan, shuffle, CPU, memory), what layout, memory, storage settings and parallelism work best on this platform; where the bottleneck is; what limits Postgres and RustFS; and what you'd change if the data doubled. Link every statement to experiment ids.
 
 ## Config experiments (summary)
 
-| Knob | Values | Watch |
-|---|---|---|
-| Trigger | 2 s, 10 s, 60 s, available-now | latency vs efficiency |
-| Files per batch | 1, 2, 10 | backlog |
-| Watermark | 1 min, 10 min, 1 h | state, drops, delay |
-| Delta sink | target file size, optimized writes (check) | small files |
-| Checkpoint location | RustFS | commit latency |
+| Area | Knobs |
+|---|---|
+| Topology | executor cores and memory, `spark.cores.max` |
+| Memory | memory fraction, storage fraction |
+| Python | UDF type (Arrow settings) |
+| Object store | S3A pool, threads, buffers, read-ahead, target file size |
+| JDBC | partitions, fetch size |
+| Delta writes | isolation level, retries |
 
-## Exit criteria for Project 5
-1. Silver and gold from the stream equal the batch rebuild on closed periods.
-2. Replays, reordering and failures never corrupt data.
-3. Freshness is measured and your service levels have working checks.
+## Exit criteria for Project 4
+1. Every workload has a named bottleneck with evidence.
+2. You have safe limits for Postgres and recommended storage settings for RustFS.
+3. You have a written failure runbook and writer rules.

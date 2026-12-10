@@ -1,5 +1,9 @@
 # Project 3: Catalyst and Query Planning (Instacart, Delta Lake)
 
+[Index](README.md) · [1](01-lakehouse-medallion-etl.md) · [2](02-joins-shuffle-skew.md) · [4](04-executors-memory-io-performance.md) · [5](05-streaming-cdc-lakehouse.md) · [6](06-spark-configuration-map.md) · [Helpers](../helpers.md)
+
+[M0](#m0-variants-and-the-query-suite) · [M1](#m1-plan-literacy) · [M2](#m2-delta-pruning-and-data-skipping) · [M3](#m3-statistics-and-join-order) · [M4](#m4-jdbc-pushdown-and-postgres-side-truth) · [M5](#m5-optimizer-blockers-pitfall-catalog) · [M6](#m6-layout-choices) · [M7](#m7-synthesis-the-planner-cheat-sheet)
+
 ## Goal
 
 Read plans fluently, predict what the optimizer will do, and prove each prediction with evidence from four places: the Spark plan and UI, the Delta transaction log, RustFS request activity, and Postgres. You cover two kinds of scans: Delta tables and JDBC tables.

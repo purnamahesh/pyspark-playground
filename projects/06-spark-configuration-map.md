@@ -1,5 +1,9 @@
 # Configuration Map
 
+[Index](README.md) · [1](01-lakehouse-medallion-etl.md) · [2](02-joins-shuffle-skew.md) · [3](03-catalyst-and-query-planning.md) · [4](04-executors-memory-io-performance.md) · [5](05-streaming-cdc-lakehouse.md) · [Helpers](../helpers.md)
+
+[1](#1-how-to-explore-settings-yourself) · [2](#2-resources-and-topology) · [3](#3-memory) · [4](#4-shuffle) · [5](#5-adaptive-query-execution) · [6](#6-joins) · [7](#7-file-sources-and-general-writes) · [8](#8-optimizer-and-planning) · [9](#9-python-and-arrow) · [10](#10-scheduling-and-dynamic-allocation) · [11](#11-fault-tolerance-and-networking) · [12](#12-sql-behavior) · [13](#13-jdbc-source-and-sink-postgres) · [14](#14-object-storage-s3a-and-rustfs) · [15](#15-iceberg) · [16](#16-streaming) · [17](#17-observability) · [18](#18-study-method-one-card-per-setting)
+
 A single reference for the settings that matter most in this lab, grouped by what they control. Defaults are given as I recall them for recent Spark 3.x/4.x and Iceberg releases. **Verify each one** in the Spark UI Environment tab, the Spark docs for your exact version, and the Iceberg docs for your runtime. Rows marked "check" are ones whose defaults or names I'm unsure of or that vary by version.
 
 Legend: ★ means learn first. The last column points to the project that exercises it.

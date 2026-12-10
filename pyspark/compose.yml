@@ -23,6 +23,28 @@ services:
           cpus: 2
           memory: 1G
 
+  rustfs-init:
+    image: amazon/aws-cli:2.22.35
+    container_name: rustfs-init
+    entrypoint: ["/bin/sh", "/init/rustfs-init.sh"]
+    environment:
+      AWS_ACCESS_KEY_ID: admin
+      AWS_SECRET_ACCESS_KEY: admin
+      AWS_ENDPOINT_URL: http://rustfs:9000
+    volumes:
+      - ./rustfs-init.sh:/init/rustfs-init.sh:ro
+      - ./work_dir/data/InstaCart:/csv:ro
+    networks:
+      - spark-network
+    depends_on:
+      - rustfs
+    restart: "no"
+    deploy:
+      resources:
+        limits:
+          cpus: "0.5"
+          memory: 256M
+
   instacart:
     image: postgres:16
     container_name: instacart
@@ -33,7 +55,30 @@ services:
       POSTGRES_PASSWORD: admin
       POSTGRES_DB: instacart
     ports:
-      - "5432:5432"
+      - "5433:5432"
+    volumes:
+      - pg-data:/var/lib/postgresql/data
+      - ./work_dir/sql/init.sql:/docker-entrypoint-initdb.d/instacart-init.sql
+      - ./work_dir/data/InstaCart:/tmp/InstaCart
+    networks:
+      - spark-network
+    deploy:
+      resources:
+        limits:
+          cpus: 2
+          memory: 1G
+  
+  datalake_ops:
+    image: postgres:16
+    container_name: datalake_ops
+    hostname: datalake_ops
+    restart: always
+    environment:
+      POSTGRES_USER: admin
+      POSTGRES_PASSWORD: admin
+      POSTGRES_DB: datalake_ops
+    ports:
+      - "5434:5432"
     volumes:
       - pg-data:/var/lib/postgresql/data
       - ./work_dir/sql/init.sql:/docker-entrypoint-initdb.d/init.sql
@@ -43,8 +88,8 @@ services:
     deploy:
       resources:
         limits:
-          cpus: 2
-          memory: 1G
+          cpus: 1
+          memory: 0.5G
     
   spark-master:
     build:
@@ -102,6 +147,7 @@ services:
       target: base
     container_name: spark-history-server
     hostname: spark-history-server
+    profiles: ["debug"]
     command:
       - /opt/spark/bin/spark-class
       - org.apache.spark.deploy.history.HistoryServer
@@ -121,12 +167,46 @@ services:
     depends_on:
       - spark-master
 
+  # Change Simulator for P1M2
+  # docker compose --profile p1m2 up --build change-sim
+  # docker compose --profile p1m2 down
+  change-sim:
+    build:
+      context: ./work_dir/Notebooks/m2
+    container_name: change-sim
+    hostname: change-sim
+    profiles: ["p1m2", "change-sim"]
+    environment:
+      PGHOST: instacart
+      PGPORT: "5433"
+      PGDATABASE: instacart
+      PGUSER: admin
+      PGPASSWORD: admin
+      SCHEMA: m
+      STATE_DIR: /state
+      TICK_SECONDS: "1"
+      STAGE_TICKS: "2"
+      NEW_ORDERS_PER_TICK: "1"
+    volumes:
+      - ./work_dir/Notebooks/m2:/app
+      - ./work_dir/profiling:/state
+    networks:
+      - spark-network
+    depends_on:
+      - instacart
+    deploy:
+      resources:
+        limits:
+          cpus: "0.5"
+          memory: 256M
+
   jupyter:
     build:
       context: .
       target: jupyter
     container_name: jupyter
     hostname: jupyter
+    profiles: ["interactive"]
     command: >
       jupyter lab --ip=0.0.0.0 --port=8888 --no-browser
       --notebook-dir=/home/ubuntu/work_dir

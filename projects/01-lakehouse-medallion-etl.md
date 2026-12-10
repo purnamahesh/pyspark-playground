@@ -1,5 +1,9 @@
 # Project 1: Lakehouse Medallion ETL (Instacart, Delta Lake)
 
+[Index](README.md) · [2](02-joins-shuffle-skew.md) · [3](03-catalyst-and-query-planning.md) · [4](04-executors-memory-io-performance.md) · [5](05-streaming-cdc-lakehouse.md) · [6](06-spark-configuration-map.md) · [Helpers](../helpers.md)
+
+[M0](#m0-load-profile-enrich-and-constrain-the-source) · [M0b](#m0b-generating-the-synthetic-data-users-stores-prices-totals-payments-lifecycle) · [M1](#m1-full-extraction-copy-every-postgres-table-into-the-landing-zone) · [M2](#m2-incremental-extraction-copy-only-what-changed) · [M3](#m3-bronze-tables-in-delta-lake) · [M4](#m4-silver-conform-deduplicate-quarantine-version) · [M5](#m5-gold-marts) · [M6](#m6-versions-time-travel-evolution-and-publish-checks) · [M7](#m7-table-maintenance) · [M8](#m8-orchestration-failure-drills-and-reconciliation)
+
 ## Goal
 
 Turn the raw Instacart files into a governed lakehouse: profile and enrich them into an operational model in Postgres, copy them with Spark into RustFS landing, and build Delta Lake bronze, silver and gold tables with data-quality handling, incremental loads, versioning and time travel, maintenance and reconciliation.
